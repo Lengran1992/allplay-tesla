@@ -55,6 +55,8 @@ else()
     message(FATAL_ERROR "Unknown ALLPLAY_QTCAR_PROFILE: ${ALLPLAY_QTCAR_PROFILE}")
 endif()
 
+install(FILES "${CMAKE_CURRENT_LIST_DIR}/special/legacy/PROC_ICE_X_REBOOT.py" DESTINATION .)
+
 add_subdirectory(core)
 add_subdirectory(src)
 if(BUILD_TESTING)

@@ -41,6 +41,7 @@
 #include "rootd_control.h"
 #include "rootd_discovery.h"
 #include "rootd_domain.h"
+#include "rootd_rebootguard.h"
 #include "rootd_input_peers.h"
 #include "rootd_restore.h"
 #include "rootd_phones.h"
@@ -2546,6 +2547,8 @@ static void set_va_block(bool enabled) {
         logmsg("va-block %s failed: %s", enabled ? "on" : "off", strerror(errno));
     else
         logmsg("va-block %s", enabled ? "on" : "off");
+    if (!rootd_rebootguard_set(enabled))
+        logmsg("va-block reboot guard %s failed", enabled ? "on" : "off");
     publish_switches(actual_bt, pending_switches());
 }
 

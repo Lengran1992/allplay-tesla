@@ -149,7 +149,18 @@ timeout 4 /sbin/chpst -u "$user" /usr/bin/audioctl stream-dump | grep -qx 'ok' |
 # carplay-view (tesla) sends to /run/allplay-rootd.sock.  It is deliberately
 # left running after this script exits, so add its comm to the PPID-1 cleanup
 # whitelist used by runmode_helper.
-rootd_pid=$(pgrep -x allplay-rootd 2>/dev/null | head -1 || :)
+# Short-lived rootd helpers can keep rootd's comm before exec. Only the
+# service process is a child of init; ignore the transient copies instead
+# of failing on their empty /proc/<pid>/exe.
+rootd_pid=
+for pid in $(pgrep -x allplay-rootd 2>/dev/null || :); do
+    state=$(awk '/^State:/{print $2}' "/proc/$pid/status" 2>/dev/null) || :
+    [ -n "$state" ] && [ "$state" != Z ] || continue
+    ppid=$(awk '/^PPid:/{print $2}' "/proc/$pid/status" 2>/dev/null) || :
+    [ "$ppid" = 1 ] || continue
+    [ -z "$rootd_pid" ] || { echo "Multiple allplay-rootd processes" >&2; exit 1; }
+    rootd_pid=$pid
+done
 if [ -n "$rootd_pid" ]; then
     exe_matches "$rootd_pid" "$base/bin/allplay-rootd" || exit 1
     kill -TERM "$rootd_pid"

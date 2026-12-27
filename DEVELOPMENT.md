@@ -506,9 +506,41 @@ BCM4359 验收时，`iw dev allplayap0 station dump` 可能为空。用 `wl -i a
 
 监听图标索引和按钮本身的可见性变化，使用 `QPointer` 跟踪按钮重建。解除屏蔽或卸载插件时，仅对自己隐藏的按钮按原厂规则恢复显示，要求当前图标索引大于零且控制面板未打开。隔离验证时在原厂 `StatusBarView` 注册 `ScheduleStatusBarItem`，切换更新状态和屏蔽开关，用 `DisplayDevice::viewAtPoint` 检查按钮中心的触摸命中。还需验证更新结束后解除屏蔽不会留下空白按钮。
 
-运行 `ctest --test-dir build/tests -R '^(update-prompt|rootd-(state|domain|control)|allplay-layout|plugin-entry)$' --output-on-failure` 检查开关和识别条件。离线验证时为各构建配置指定 `-DALLPLAY_TEST_QTCAR_GUI=/path/to/libQtCarGUI.so.1.0.0`，编译 `test-qtcar-update-checks` 后运行 `ctest --test-dir build/tests -R '^qtcar-update-checks$' -V`。该测试在内存副本中核对 Build ID 和两处绑定，分别模拟缺少一个符号和缺少 RELRO，不执行固件代码。
+运行 `ctest --test-dir build/tests -R '^(update-prompt|rootd-(state|domain|rebootguard|control)|allplay-layout|plugin-entry)$' --output-on-failure` 检查开关和识别条件。离线验证时为各构建配置指定 `-DALLPLAY_TEST_QTCAR_GUI=/path/to/libQtCarGUI.so.1.0.0`，编译 `test-qtcar-update-checks` 后运行 `ctest --test-dir build/tests -R '^qtcar-update-checks$' -V`。该测试在内存副本中核对 Build ID 和两处绑定，分别模拟缺少一个符号和缺少 RELRO，不执行固件代码。
 
 `tests/test_allplay_native.sh --qtcar` 在容器独立的 `/var/spool` 内存盘创建两份测试标志，用 200.11 原厂启动检查和目录变化回调验证两个目录中的普通更新、地图回退、关闭开关及转发过期后的重扫。软件页测试调用原厂页面显示回调，用计数器代替网络请求，检查反复打开页面、关闭开关和转发过期时的行为。测试还加载原厂预约窗模板，跳过读取车辆更新信息的完成回调，在处理任何 Qt 事件前检查首次布局和再次显示时窗口均不可见，再检查原厂弹窗已退出且触摸命中恢复。
+
+### 屏蔽云端 Rboot 任务
+
+「屏蔽 OTA 更新」开启时，[rootd_rebootguard.c](src/rootd/rootd_rebootguard.c) 还会拦截 Odin 的云端 Rboot
+任务 `PROC_ICE_X_REBOOT`。它把 `/tmp/PROC_ICE_X_REBOOT.py`（包内
+[special/legacy/PROC_ICE_X_REBOOT.py](special/legacy/PROC_ICE_X_REBOOT.py)）bind mount 到
+`/opt/odin/odin_bundle/odin_bundle/networks/Common/tasks/PROC_ICE_X_REBOOT.py`，并要求替换文件可执行
+（0755）。替换任务的 `enter.start.connection` 从 `RebootCid.reboot` 改为 `exit.exit`，
+`metadata.remote_principals` 清空（移除 `odin-software-update-management-system` 和
+`odin-research-and-development-level1`），`local_principals` 保持
+`['odin-service-repair-and-maintenance']`。因此任务一进入就走到 exit 节点并以退出码 0 结束，
+不执行 `cid.RebootCid`，也不会调用 `/sbin/reboot`。
+
+首次启用时先把原任务备份到 `/tmp/PROC_ICE_X_REBOOT.py.orig`。XPin 例外列表内容为
+`## XPin Exceptions List` 加 `inherit /tmp/PROC_ICE_X_REBOOT.py`，写入
+`<root_base>/rebootguard.xpin` 后通过 `XPIN_IOC_ADD_EXCEPTIONS` 导入；重复导入的
+`EINPROGRESS`/`EALREADY` 视为成功，无 XPin 内核时跳过；导入成功后
+`/sys/kernel/security/xpin/exceptions` 中按 tmpfs 根显示为
+`inherit /PROC_ICE_X_REBOOT.py`。安装成功后执行
+`sv -w 10 restart /etc/sv/odin-engine` 让 Odin 重新加载任务图。关闭时对目标路径做
+`umount2(MNT_DETACH | UMOUNT_NOFOLLOW)` 并重启 odin-engine，原任务重新可见；`/tmp` 替换文件、
+`.orig` 与 XPin 例外保留。这里不需要重启车机。关闭后再次开启会重新挂载并再次重启 odin-engine。
+
+每次 `set_va_block()` 调用都先核对现有挂载、替换内容和备份：已是当前替换时幂等跳过，不重复
+重启 odin-engine；内容变化、mount 或 umount 已完成但重启失败时保留待重启标记，下次调用重试。
+rootd 退出时沿用原有 `va.tesla.cn` hosts 清理，但不撤销 `PROC_ICE_X_REBOOT` 的 bind mount；
+下次启动默认开启屏蔽时会校验并直接复用该挂载。日志前缀 `allplay-rootd: rebootguard:`，启用
+成功为 `enabled: intercepting Odin PROC_ICE_X_REBOOT`，关闭为
+`disabled: restored the original Odin PROC_ICE_X_REBOOT task`。
+
+`test_rootd_rebootguard` 用硬链接模拟 bind mount，覆盖幂等启用、EALREADY 例外、挂载或卸载
+失败、替换内容变化、重启失败重试、备份缺失时不覆盖唯一原件，以及关闭后恢复原任务。
 
 ### 解除服务模式地理围栏
 
