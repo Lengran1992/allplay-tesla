@@ -995,7 +995,8 @@ static void draw_va_block(cairo_t *c, const AllPlaySettings *s, int y) {
     cairo_line_to(c, 6, -1);
     cairo_stroke(c);
     cairo_restore(c);
-    label(c, "屏蔽 OTA 更新", 188, y, 30, true, INK);
+    label(c, "屏蔽 OTA 更新", 188, y - 13, 30, true, INK);
+    label(c, "开启后还会关闭遥测强制升级和强制重启。", 188, y + 18, 21, false, SECONDARY);
     draw_confirmed_switch(c, y, &s->va_block);
 }
 
