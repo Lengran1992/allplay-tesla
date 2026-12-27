@@ -430,6 +430,12 @@ TCU 单独重启后，原厂可能仍报告 `SapEnabled=true`，此时 iAP2 会�
 
 热点开关由 `rootd` 按硬件选择。检测到 `TCU0001:00` 时优先使用原厂 ConnMan 的 `ToggleSap`、`SapEnabled` 和原有重试流程，200.11 上按 `eth0` 的 VLAN 22 识别热点。平台信息不可读时暂停操作。确认没有 TCU 后才探测板载 Wi-Fi，不依赖车型或固件版本号。
 
+**唤醒后保留 Wi-Fi 选择。** 200.11 上，TCU 热点先于 Wi-Fi 回连时，原厂 `WifiManager::wifiDependencyChanged()` 会因 SAP 已开且 STA 尚未连接而关闭 Wi-Fi。休眠前需要恢复热点时，`rootd` 在检测到实际唤醒后发布 `/usr/tesla/UI/apps/AllPlayView/wifi.resume`，沿用原有的 5 秒热点恢复时序。这个临时文件只包含启动时钟时间戳和版本，使用与热点快照相同的写锁。原厂 QtCar 配置允许读取应用目录，200.11 会拒绝直接读取 `/run` 下的新文件。恢复重试会刷新时间戳，单次标记最多有效 30 秒。手动操作热点、恢复观察结束或进程退出时撤销标记。
+
+[界面插件](src/plugin/qtcar_wifi_resume.cpp) 每 100 毫秒检查标记。仅当原厂保存的 `LINK_wifiUserSelectedEnabled` 是有效的真值时，临时让驻车 SAP 分支走原厂保持 Wi-Fi 不变的路径。插件核对宿主 Build ID、函数归属、大小和指令后，只改该分支的一字节测试掩码。手动开关与其他策略共用的 `setWifiEnabled` 保持原样。用户选择关、值失效或标记到期后还原。无法核对时保留原厂行为。插件不发出 Wi-Fi 开关请求。
+
+离线测试指定 `-DALLPLAY_TEST_QTCAR_GUI=<匹配的 libQtCarGUI.so.1.0.0>`，运行 `ctest -R '^qtcar-wifi-resume$' --output-on-failure`。覆盖用户选择开、关、未知，恢复期中手动关闭，快照过期、写锁丢失、指令不匹配及还原。200.11 仿真环境保持联网回放恢复标记时，核对 QtCar 日志依次出现 `[AllPlayWifi] SAP auto-off guarded` 与 `restored`。为避免测试时 SSH 随 Wi-Fi 断开，可在有独立调试连接时测试实际休眠，分别核对唤醒前后的用户选择、热点恢复、STA 回连与手动开关。
+
 板载分支见 [rootd_ap.c](src/rootd/rootd_ap.c)。保持车机 Wi-Fi 开启，通过 `iw dev` 找到唯一的 managed 接口，在同一块无线网卡上检查 STA 与 AP 并发能力。已连接时只用当前 Wi-Fi 信道，缺少信道时用 `iw dev wlan0 link` 核实实际频率。跳过禁用、禁止主动发射和雷达检测信道。若无线驱动未加载、已有 AP、接口名冲突或条件不满足，放弃启动，不关闭原连接，也不调用需要网桥的 `ToggleSap`。
 
 在 2026.2.11 上实测，BCM4359 的 bcmdhd 1.363.71 直接创建 `__ap` 接口后，广播启动等待约 10 秒超时，删除时又出现 `timeout in waiting IF_DEL event`。即使没有活动 P2P 组，后续创建仍可能报 `Multi p2p not supported`。只有加载了 bcmdhd 且 `/var/lib/wifi-bt-module-name` 为 `BCM4359` 时，才先将独立接口建成 managed，由 wpa_supplicant 切到 AP。关闭时先撤销临时网络，再将自有接口置为 down、切回 `__ap` 后删除。每次切换都重新核对接口归属。驱动已有残留时，系统的 Wi-Fi 重置会断开原连接，程序不会自动重置。

@@ -97,6 +97,7 @@ static struct {
 } front_mode;
 #endif
 static int bluetooth_log_fd = -1;
+static int wifi_resume_fd = -1;
 static long long next_bluetooth_log;
 static AdapterRole required_adapter;
 static RootdRadios radios = {.hci = HCI_UNKNOWN};
@@ -212,6 +213,23 @@ static int read_boolean(const char *dest, const char *path, const char *iface, c
 static bool read_property(const char *dest, const char *path, const char *iface,
                           const char *name, int type, void *out);
 
+// Arm the GUI before the first ToggleSap. The station preference belongs to
+// QtCar. Never issue a station power command here, including on timeout.
+static void wifi_resume_window(bool active) {
+    if (!active) {
+        if (wifi_resume_fd >= 0)
+            radio_publish(&wifi_resume_fd, WIFI_RESUME_PATH, NULL, 0, viewer_group);
+        return;
+    }
+    if (rootd_wifi_tcu() != 1) return;
+    struct timespec boot;
+    if (clock_gettime(CLOCK_BOOTTIME, &boot)) return;
+    char line[48];
+    int n = snprintf(line, sizeof line, "v1 %lld\n", (long long)boot.tv_sec);
+    if (!radio_publish(&wifi_resume_fd, WIFI_RESUME_PATH, line, n, viewer_group))
+        logmsg("resume: cannot publish Wi-Fi recovery window");
+}
+
 static void radio_request(unsigned bit, bool on) {
     // A new switch command supersedes only that switch's automatic work.
     radio.repair &= ~bit;
@@ -219,6 +237,7 @@ static void radio_request(unsigned bit, bool on) {
     if (on) radio.wanted |= bit;
     else radio.wanted &= ~bit;
     if (bit == WAKE_AP) {
+        wifi_resume_window(false);
         radio.ap_off_requested = !on;
         radio.ap_restart = radio.ap_cycled = radio.ap_link_repair = false;
         radio.ap_bad_since = radio.ap_due = 0;
@@ -254,6 +273,7 @@ static void observe_suspend(void) {
     radio.freeze_until = 0;
     radio.watch = radio.repair = radio.wanted;
     radio.watch_until = t + 30000;
+    wifi_resume_window((radio.wanted & WAKE_AP) != 0);
     radio.bt_due = t + 2000;
     radio.ap_due = t + 5000;
     radio.ap_bad_since = 0;
@@ -1991,6 +2011,9 @@ static void resume_hotspot(long long t) {
     if (t < radio.ap_due || !running || (rootd_control_pending() & WAKE_AP)) return;
     if (actual_hotspot == 0 || radio.ap_restart) {
         if (sap_enabled() != actual_hotspot || (rootd_control_pending() & WAKE_AP)) return;
+        // A slow TCU can outlive the initial watch. Renew for each actual
+        // wake retry, never for a standalone modem repair or a manual toggle.
+        if (!radio.ap_link_repair && !rootd_ap_owned()) wifi_resume_window(true);
         logmsg("resume: request Wi-Fi hotspot on");
         bool ok = sap_toggle(true);
         radio.ap_restart = false;
@@ -2020,6 +2043,7 @@ static void resume_radios(void) {
     unsigned check = radio.repair | radio.watch;
     if (check & WAKE_BT) resume_bluetooth(t);
     if (running && (check & WAKE_AP)) resume_hotspot(now_ms());
+    if (!(check & WAKE_AP)) wifi_resume_window(false);
     if (actual_hotspot == 0) radio.ap_off_requested = false;
     // Outside a resume, follow native hotspot changes as before. Never
     // adopt a transient off from a suspend hook or a failed D-Bus read.
@@ -2785,6 +2809,7 @@ static int serve(void) {
     }
 
     rootd_reconnect_ready(false);
+    wifi_resume_window(false);
     radio_publish(&bluetooth_log_fd, BLUETOOTH_SNAPSHOT_PATH, NULL, 0, getegid());
     share_requested = false;
     sync_sharing(NULL);

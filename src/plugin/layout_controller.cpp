@@ -8,6 +8,7 @@
 #include "qtcar_fcw.h"
 #include "staged_update.h"
 #include "geofence_filter.h"
+#include "qtcar_wifi_resume.h"
 #include "update_prompt.h"
 #include <QtCore/QBasicTimer>
 #include <QtCore/QCoreApplication>
@@ -118,7 +119,7 @@ int integerValue(const char *key) {
     return value.userType() == qMetaTypeId<int>() ? value.toInt() : -1;
 }
 
-int updateFlag(const char *key) {
+int booleanFlag(const char *key) {
     const QVariant value = readQtCarValue(key);
     return value.userType() == qMetaTypeId<bool>() ? int(value.toBool()) : -1;
 }
@@ -165,6 +166,7 @@ class LayoutController final : public QObject {
     UpdatePromptSuppression updateSuppression;
     StagedUpdateFilter stagedUpdate;
     GeofenceFilter geofence;
+    WifiResumeFilter wifiResume;
     QPointer<QObject> updatePrompt, hiddenPrompt, updateButton;
     bool updateButtonHidden = false;
     bool inspectPopups = false;
@@ -403,8 +405,8 @@ class LayoutController final : public QObject {
             !isScheduler(popup) || (hiddenPrompt && hiddenPrompt != popup)) return;
         auto *view = reinterpret_cast<DisplayView *>(popup);
         if (!view->isVisible(view) || !reinterpret_cast<PopupView *>(popup)->isPopupActive() ||
-            !update_prompt::suppression(updateSource(), -1, updateFlag(update_prompt::mandatory),
-                                        updateFlag).prompt) return;
+            !update_prompt::suppression(updateSource(), -1, booleanFlag(update_prompt::mandatory),
+                                        booleanFlag).prompt) return;
         updatePrompt = popup;
         if (hiddenPrompt != popup) {
             hiddenPrompt = popup;
@@ -462,17 +464,17 @@ class LayoutController final : public QObject {
         int icon = integerValue(update_prompt::statusIcon);
         // Match ScheduleStatusBarItem::getIcon when the host has not yet
         // published its derived index. An explicit no-icon (0) wins.
-        if (icon < 0 && updateFlag(update_prompt::available) == 1) {
-            const int scheduled = updateFlag(update_prompt::scheduled);
+        if (icon < 0 && booleanFlag(update_prompt::available) == 1) {
+            const int scheduled = booleanFlag(update_prompt::scheduled);
             if (scheduled >= 0) icon = 1 + scheduled;
         }
-        const int required = updateFlag(update_prompt::mandatory);
-        const auto suppress = update_prompt::suppression(source, icon, required, updateFlag);
+        const int required = booleanFlag(update_prompt::mandatory);
+        const auto suppress = update_prompt::suppression(source, icon, required, booleanFlag);
         QPointer<QObject> guard(this);
         // Some hosts report all appointments through Scheduled alone.
         const bool separateAutoSchedule = suppress.prompt && findQtCarValue(update_prompt::autoScheduled);
         // A rescan can reset the reminder flag. Apply its policy afterwards.
-        stagedUpdate.sync(update_prompt::filterStaged(suppress, updateFlag, separateAutoSchedule));
+        stagedUpdate.sync(update_prompt::filterStaged(suppress, booleanFlag, separateAutoSchedule));
         if (!guard || !center || center.data() != reinterpret_cast<QObject *>(theCenterDisplay)) return;
         geofence.sync(geofenceEnabled());
         // QtCar checks this flag before creating the automatic reminder.
@@ -1078,6 +1080,10 @@ class LayoutController final : public QObject {
         if (applying) return;
         if (!window || QCoreApplication::closingDown()) { deleteLater(); return; }
         const bool firstPass = !d;
+        if (firstPass || event->timerId() == layoutTimerId) {
+            const bool restoring = wifiResume.restoring();
+            wifiResume.sync(restoring, restoring ? booleanFlag("LINK_wifiUserSelectedEnabled") : -1);
+        }
         if (firstPass && !bind()) return;
         QPointer<QObject> guard(this);
         applying = true;
@@ -1206,6 +1212,7 @@ public:
           contentObject(reinterpret_cast<QObject *>(content)), contentView(content),
           stagedUpdate(guiBase),
           geofence(guiBase),
+          wifiResume(findWifiResumeMask(guiBase)),
           inputs(installQtCarInputs(contentObject)) {
         clock.start();
         layoutTimerId = startTimer(100);
