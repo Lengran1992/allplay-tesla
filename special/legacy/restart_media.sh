@@ -40,8 +40,11 @@ fi
 trap 'status=$?; echo "restart_media exit=$status"; exit "$status"' EXIT
 runtime=/run/allplay-tesla
 service=$runtime/sv/allplay
+state=/run/service/allplay
 rsv=/run/runit/runsvdir
 modes=/etc/sv/run-modes
+helper=/sbin/runmode_helper
+mountinfo=/proc/self/mountinfo
 programs="allplay-usb allplay-rootd carplay-allplay carplay-view"
 user=tesla:tesla:pipewire:audio
 
@@ -65,6 +68,23 @@ link_mode() {
     [ -L "$rsv/$1" ] || fail "Expected a runit symlink: $1"
     ln -s "$runtime/run-modes/$2" "$rsv/.allplay.$$.link"
     mv -Tf "$rsv/.allplay.$$.link" "$rsv/$1"
+}
+
+# Match the system services: sv opens its control FIFOs under /run/service.
+# Keep the live runsv lock and FIFOs if an earlier registration timed out.
+prepare_supervise() {
+    src=$service/supervise
+    dest=$state/supervise
+    [ ! -L "$state" ] && [ ! -L "$dest" ] || fail "Unexpected allplay state link"
+    mkdir -p "$state"
+    if [ -L "$src" ]; then
+        [ "$(readlink "$src")" = "$dest" ] || fail "Unexpected allplay supervise link"
+    elif [ -e "$src" ]; then
+        [ -d "$src" ] && [ ! -e "$dest" ] || fail "Conflicting allplay supervise directories"
+        mv -T "$src" "$dest"
+    fi
+    mkdir -p "$dest"
+    if [ ! -L "$src" ]; then ln -s "$dest" "$src"; fi
 }
 
 register_service() {
@@ -143,6 +163,19 @@ retire_legacy() {
     done
 }
 
+# Drop all bind layers on the helper once runit has taken over. The factory
+# file stays on the read-only root filesystem and needs no replacement.
+restore_runmode_helper() {
+    layers=$(awk -v path="$helper" '$5 == path {n++} END {print n+0}' "$mountinfo")
+    [ "$layers" -gt 0 ] || return 0
+    while [ "$layers" -gt 0 ]; do
+        umount "$helper" || fail "Cannot unmount $helper"
+        layers=$((layers - 1))
+    done
+    [ -x "$helper" ] || fail "Missing factory $helper"
+    echo "Restored factory $helper"
+}
+
 # A first install with broken media dependencies can still export diagnostics.
 # An existing service stays completely untouched on a failed preflight.
 preflight() {
@@ -185,13 +218,14 @@ allow_exec "$service/run.new"
 for program in $programs; do
     if [ -x "$base/bin/$program" ]; then allow_exec "$base/bin/$program"; fi
 done
+prepare_supervise
 register_service
 # runsvdir scans /service asynchronously. A stale supervise/ directory
 # alone does not prove that a live runsv owns this service.
 n=0
-until sv status "$service" >/dev/null 2>&1; do
+until status=$(sv status "$service" 2>&1); do
     n=$((n+1))
-    [ "$n" -lt 120 ] || fail "System runsvdir did not attach allplay"
+    [ "$n" -lt 120 ] || fail "Cannot query allplay with sv: $status"
     sleep 0.1
 done
 if [ "$diagnostics" = 0 ]; then retire_legacy; fi
@@ -223,6 +257,7 @@ while [ "$n" -lt 150 ]; do
     cmp -s "$base/apps/AllPlayView/libAllPlayView.so" /usr/tesla/UI/apps/AllPlayView/libAllPlayView.so || continue
     ss -ltn | grep -q ':7000 ' || continue
     sv restart qtcar
+    restore_runmode_helper
     echo "AllPlay service=allplay rootd=$rootd usb=$usb source=$rx view=$view"
     exit 0
 done

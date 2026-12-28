@@ -251,7 +251,11 @@ cat /run/allplay-tesla/ready
 
 [启动脚本](special/legacy/restart_media.sh)参考 [PlaidBox 的 runit 注册方法](https://github.com/jiahao2333/PlaidBox/blob/9f377e18915b51ab6e1a5579d69006dcccc736b2/realcar-appstore/bin/appstore-ctl.sh#L2193-L2257)，在 `/run/allplay-tesla/run-modes/` 保留各运行模式原有服务，向每个模式加入指向同一个 `sv/allplay` 目录的链接。只更新 `/run/runit/runsvdir/` 的运行时链接，保留当前和默认模式的选择。`/sbin/runmode_helper` 和原厂模式目录保持原样。系统 runit 不可用时脚本报错退出。
 
-升级统一上传完整包后运行 `restart_media.sh`。脚本先检查文件和音频，再用 `sv` 整组停启。首次迁移会核对旧版由 PID 1 接管的进程路径并整体退出旧实例。旧版对 `runmode_helper` 的临时挂载可随车机重启清除。脚本核对服务 PID、首帧、子进程归属、控制套接字、插件文件和 TCP 7000 后，才请求系统重启 QtCar。
+服务目录中的 `supervise` 按系统惯例链接到 `/run/service/allplay/supervise`。在 2026.26.200.11 仿真环境中，直接在服务目录下创建 `supervise` 会使 `sv` 打开 `supervise/ok` 时报 `access denied`，即使 `runsv allplay` 已经运行。升级脚本迁移旧目录时保留原有锁和管道。若新旧两处都有独立的状态目录，脚本会停止并报告冲突。
+
+升级统一上传完整包后运行 `restart_media.sh`。脚本先检查文件和音频，再用 `sv` 整组停启。首次迁移会核对旧版由 PID 1 接管的进程路径并整体退出旧实例。脚本核对服务 PID、首帧、子进程归属、控制套接字、插件文件和 TCP 7000 后，才请求系统重启 QtCar。
+
+新服务就绪且 QtCar 重启成功后，脚本从 `/proc/self/mountinfo` 读取挂载点，逐层卸载目标为 `/sbin/runmode_helper` 的临时挂载，露出原厂文件。没有挂载时跳过，卸载失败时报告错误。原有白名单不再保留。可用 `awk '$5 == "/sbin/runmode_helper"' /proc/self/mountinfo` 验证，预期无输出。
 
 **故障恢复与通信**
 

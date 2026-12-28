@@ -23,6 +23,14 @@ id() { echo 0; }
 chown() { :; }
 pgrep() { [ "$*" = "-x runsvdir" ] && [ "$failure" != norunit ]; }
 sv() { echo "$*" >> "$sandbox/events"; }
+umount() {
+    [ "$#" = 1 ] && [ "$1" = "$sandbox/runmode_helper" ] || exit 99
+    echo "umount $1" >> "$sandbox/events"
+    [ "$failure" != busy ] || return 1
+    awk -v path="$1" '$5 == path && !removed {removed=1; next} {print}' \
+        "$sandbox/mountinfo" > "$sandbox/remaining"
+    mv "$sandbox/remaining" "$sandbox/mountinfo"
+}
 timeout() {
     tool=${5##*/}
     echo "$tool" >>"$sandbox/events"
@@ -35,9 +43,11 @@ timeout() {
 }
 STUB
 sed -e 's|^base=.*|base="$sandbox"|' -e 's|^runtime=.*|runtime="$sandbox/runtime"|' \
+    -e 's|^state=.*|state="$sandbox/service/allplay"|' \
+    -e 's|^helper=.*|helper="$sandbox/runmode_helper"|' -e 's|^mountinfo=.*|mountinfo="$sandbox/mountinfo"|' \
     -e 's|^rsv=.*|rsv="$sandbox/rsv"|' -e 's|^modes=.*|modes="$sandbox/modes"|' \
     -e 's|^    if \[ -x /usr/bin/xpin .*|    if false; then|' \
-    -e '/^# The service publishes/,$d' "$1" >>"$tmp/restart"
+    -e '/^# The service publishes/,$ { /^    restore_runmode_helper$/!d; }' "$1" >>"$tmp/restart"
 cat >>"$tmp/restart" <<'STUB'
 echo "preflight ready"
 if [ "$failure" = disconnect ]; then
@@ -50,7 +60,7 @@ if [ "$failure" = disconnect ]; then
 fi
 echo "restart complete"
 STUB
-! grep -Eq 'runmode_helper|orphaned_pids|nohup|--background' "$1" || exit 1
+! grep -Eq 'patch_runmode_helper|orphaned_pids|mount --bind|nohup|--background' "$1" || exit 1
 python3 - "$tmp" <<'PY'
 import os
 from pathlib import Path
@@ -64,6 +74,15 @@ log = base / "restart_media.log"
 events = base / "events"
 rsv = base / "rsv"
 service = base / "runtime/sv/allplay"
+supervise = service / "supervise"
+state = base / "service/allplay/supervise"
+helper = base / "runmode_helper"
+helper.write_text("#!/bin/sh\n")
+helper.chmod(0o755)
+mountinfo = base / "mountinfo"
+unrelated = f"54 1 0:22 /other {helper}.other rw - tmpfs tmpfs rw\n"
+overlay = f"55 1 0:22 /runmode_helper.ABC123//deleted {helper} rw - tmpfs tmpfs rw\n"
+mountinfo.write_text(unrelated + overlay)
 run = service / "run"
 args = ["/bin/sh", "./restart"]
 
@@ -81,6 +100,7 @@ assert not service.exists()
 missing = base / "bin/carplay-allplay"
 missing.chmod(0o644)
 assert b"Only AllPlay USB diagnostics started" in invoke("missing")
+assert supervise.is_symlink() and supervise.samefile(state)
 assert "exec ./allplay-usb " in run.read_text()
 assert not (service / "down").exists()
 missing.chmod(0o755)
@@ -89,6 +109,7 @@ assert events.read_text() == "pw-cli\n"
 assert b"audiod stream" in invoke("audioctl")
 assert events.read_text() == "pw-cli\naudioctl\n"
 assert "exec ./allplay-usb " in run.read_text()
+assert mountinfo.read_text() == unrelated + overlay
 
 def verify_modes():
     assert (rsv / "current").resolve() == (rsv / "sentry").resolve()
@@ -101,7 +122,24 @@ def verify_modes():
     assert list(service.parent.iterdir()) == [service]
 
 verify_modes()
+# Simulate runsv having attached to the old layout before sv could query it.
+supervise.unlink()
+state.rename(supervise)
+os.mkfifo(supervise / "ok")
+fifo = (supervise / "ok").stat().st_ino
+state.mkdir()
+assert b"Conflicting allplay supervise" in invoke("normal")
+assert (supervise / "ok").stat().st_ino == fifo
+state.rmdir()
+assert b"Cannot unmount" in invoke("busy")
+assert mountinfo.read_text() == unrelated + overlay
+mountinfo.write_text(unrelated + overlay + f"56 1 0:22 /other {helper} rw - tmpfs tmpfs rw\n")
+assert b"Restored factory" in invoke("normal", 0)
+assert events.read_text().splitlines()[-2:] == [f"umount {helper}"] * 2
+assert mountinfo.read_text() == unrelated
 invoke("normal", 0)
+assert supervise.is_symlink() and supervise.samefile(state)
+assert (state / "ok").stat().st_ino == fifo
 assert "exec ./allplay-rootd --service " in run.read_text()
 assert "carplay-supervisor" not in run.read_text()
 subprocess.run(["sh", "-n", run], check=True)
@@ -139,6 +177,7 @@ with subprocess.Popen(args, cwd=base, env=dict(os.environ, failure="disconnect")
 
 invoke("normal", 0)
 verify_modes()
+assert (supervise / "ok").stat().st_ino == fifo
 assert not list(base.glob(".restart_media.*"))
 print("PASS one runit service, USB fallback, idempotence, preflight, SSH disconnect, locking")
 PY
