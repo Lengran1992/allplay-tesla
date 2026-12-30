@@ -87,6 +87,8 @@ typedef struct {
     bool pacing_off;
     Atom layout_atom, request_atom, touch_atom, restore_atom, fixed_size_atom, geofence_atom;
     Atom ota_atom, ota_status_atom;
+    Atom settings_request_atom;
+    unsigned long last_settings_request;
     int64_t next_ota_read;
     unsigned long ota_report[3];
     enum { NO_CONTROL, HANDLE, LOCK, EDGE } control;
@@ -1070,6 +1072,31 @@ static bool report_present(View *v, bool timed, bool fresh, int64_t arrival) {
     return !hidden;
 }
 
+// The receiver writes ALLPLAY_SETTINGS_REQUEST_ATOM when the OEM ("Tesla")
+// icon is tapped on the CarPlay home screen. Open the AllPlay settings overlay.
+static void oem_settings_request(View *v) {
+    Atom actual = None;
+    int fmt = 0;
+    unsigned long n = 0, rem = 0;
+    unsigned char *data = NULL;
+    if (XGetWindowProperty(v->d, DefaultRootWindow(v->d), v->settings_request_atom,
+                           0, 1, True, XA_CARDINAL, &actual, &fmt, &n, &rem, &data) != Success ||
+        !data || fmt != 32 || n != 1) {
+        if (data) XFree(data);
+        return;
+    }
+    unsigned long seq = ((unsigned long *)data)[0];
+    XFree(data);
+    if (seq == v->last_settings_request) return;
+    v->last_settings_request = seq;
+    fprintf(stderr, "[AllPlayOem] requestUI seq=%lu open settings\n", seq);
+    if (!v->settings.open) {
+        settings_activate(&v->settings, SETTINGS_OPEN);
+        update_overlay(v);
+        present(v);
+    }
+}
+
 static int run(View *v, Atom close_atom, Atom protocols, Atom input) {
     Display *d = v->d;
     Atom direct = v->qtcar_native ? XInternAtom(d, "_ALLPLAY_FRAME_V1", False) : None;
@@ -1096,6 +1123,8 @@ static int run(View *v, Atom close_atom, Atom protocols, Atom input) {
                 if (v->dynamic && ev.xproperty.atom == v->layout_atom) read_layout(v, false);
                 if (v->qtcar_native && ev.xproperty.atom == v->layout_atom) read_native_layout(v, false);
                 if (v->ota_status_atom && ev.xproperty.atom == v->ota_status_atom) log_ota_status(v);
+                if (v->settings_request_atom && ev.xproperty.atom == v->settings_request_atom)
+                    oem_settings_request(v);
                 break;
             case Expose:
                 if (ev.xexpose.count == 0) present(v);
@@ -1558,6 +1587,7 @@ int main(int argc, char **argv) {
             XSetSelectionOwner(d, v.touch_atom, v.win, CurrentTime);
             v.ota_atom = XInternAtom(d, ALLPLAY_OTA_ATOM, False);
             v.ota_status_atom = XInternAtom(d, ALLPLAY_OTA_STATUS_ATOM, False);
+            v.settings_request_atom = XInternAtom(d, ALLPLAY_SETTINGS_REQUEST_ATOM, False);
             fputs("[AllPlayOTA] viewer ready, awaiting status bar\n", stderr);
             v.layout_atom = XInternAtom(d, ALLPLAY_LAYOUT_ATOM, False);
             v.request_atom = XInternAtom(d, ALLPLAY_REQUEST_ATOM, False);
