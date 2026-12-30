@@ -50,23 +50,43 @@ static unsigned drive_hud_mask_shift(unsigned long mask) {
 // Follow the CarPlay dark/light theme by sampling a pixel inside the CarPlay
 // view itself (next to the badge, clear of its text). Bright backgrounds
 // (299*R + 587*G + 114*B >= 129000) get dark text, dark ones get white text.
+static int drive_hud_silent_error(Display *d, XErrorEvent *e) {
+    (void)d;
+    (void)e;
+    return 0;
+}
+
 static void drive_hud_detect_theme(DriveHud *h) {
     if (!h->d || !h->win) return;
     int64_t now = drive_hud_us();
     if (now - h->last_theme_us < 500000) return;
     h->last_theme_us = now;
-    XImage *img = XGetImage(h->d, h->win, 130, 270, 1, 1, AllPlanes, ZPixmap);
-    if (!img) return;
-    unsigned long pixel = XGetPixel(img, 0, 0);
-    unsigned rs = drive_hud_mask_shift(img->red_mask);
-    unsigned gs = drive_hud_mask_shift(img->green_mask);
-    unsigned bs = drive_hud_mask_shift(img->blue_mask);
-    unsigned r = (unsigned)((pixel & img->red_mask) >> rs);
-    unsigned g = (unsigned)((pixel & img->green_mask) >> gs);
-    unsigned b = (unsigned)((pixel & img->blue_mask) >> bs);
-    XDestroyImage(img);
-    unsigned lum = 299 * r + 587 * g + 114 * b;
-    h->light_theme = lum >= 129000;
+    // The viewer window can still be unmapped or smaller than the sample point
+    // during cold start; XGetImage on such a drawable raises BadMatch and would
+    // otherwise terminate the process. Ignore X errors for this probe only.
+    XErrorHandler prev = XSetErrorHandler(drive_hud_silent_error);
+    XWindowAttributes wa;
+    bool ok = XGetWindowAttributes(h->d, h->win, &wa) == Success &&
+              wa.map_state == IsViewable && wa.width > 130 && wa.height > 270;
+    if (ok) {
+        XImage *img = XGetImage(h->d, h->win, 130, 270, 1, 1, AllPlanes, ZPixmap);
+        XSync(h->d, False);
+        if (img) {
+            unsigned long pixel = XGetPixel(img, 0, 0);
+            unsigned rs = drive_hud_mask_shift(img->red_mask);
+            unsigned gs = drive_hud_mask_shift(img->green_mask);
+            unsigned bs = drive_hud_mask_shift(img->blue_mask);
+            unsigned r = (unsigned)((pixel & img->red_mask) >> rs);
+            unsigned g = (unsigned)((pixel & img->green_mask) >> gs);
+            unsigned b = (unsigned)((pixel & img->blue_mask) >> bs);
+            XDestroyImage(img);
+            unsigned lum = 299 * r + 587 * g + 114 * b;
+            h->light_theme = lum >= 129000;
+        }
+    } else {
+        XSync(h->d, False);
+    }
+    XSetErrorHandler(prev);
 }
 
 static void drive_hud_poll(DriveHud *h) {
