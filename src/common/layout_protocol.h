@@ -24,6 +24,10 @@ enum {
 // The offscreen viewer owns this selection. Only that window receives the
 // format-32 ClientMessages [phase | slot bit, local x, local y, width, height].
 #define ALLPLAY_TOUCH_ATOM "_ALLPLAY_TOUCH_V1"
+// Live vehicle telemetry published by AllPlayView for the viewer's HUD:
+// SPEED is CARDINAL/32 km/h (deleted when invalid); TRACK is UTF8_STRING
+// with "title\nartist\nart_url" (art_url optional, http(s) only).
+#define ALLPLAY_SPEED_ATOM "_ALLPLAY_SPEED_V1"
 enum {
     ALLPLAY_DOWN = 1, ALLPLAY_MOVE, ALLPLAY_UP, ALLPLAY_CANCEL,
     ALLPLAY_SECOND = 0x100,

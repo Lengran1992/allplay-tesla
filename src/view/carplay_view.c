@@ -26,6 +26,7 @@
 #include "view_stats.h"
 #ifdef ALLPLAY_PRESENT_CLOCK
 #include "present_clock.h"
+#include "drive_hud.h"
 #endif
 
 enum { DOWN = ALLPLAY_DOWN, MOVE = ALLPLAY_MOVE, UP = ALLPLAY_UP, CANCEL = ALLPLAY_CANCEL };
@@ -81,6 +82,7 @@ typedef struct {
     CarplayDecoder decoder;
     CarplayCodec codec;
     StatsHud hud;
+    DriveHud drive;
     ParkOverlay park;
     bool pacing_off;
     Atom layout_atom, request_atom, touch_atom, restore_atom, fixed_size_atom, geofence_atom;
@@ -479,6 +481,12 @@ static void present(View *v) {
         fill_background(v, 0, r.y, r.x, r.h);
         fill_background(v, r.x + r.w, r.y, w - r.x - r.w, r.h);
         compose_toolbar(v);
+        drive_hud_poll(&v->drive);
+        Picture speed = drive_hud_speed_picture(&v->drive);
+        if (speed)
+            XRenderComposite(v->d, PictOpOver, speed, None, v->back,
+                             0, 0, 0, 0, DRIVE_SPEED_X, DRIVE_SPEED_Y,
+                             DRIVE_SPEED_W, DRIVE_SPEED_H);
         present_hud(v, true);
         submit_region(v, 0, 0, w, h);
     }
@@ -1536,6 +1544,7 @@ int main(int argc, char **argv) {
         }
     }
     layout(&v, v.window, false);
+    drive_hud_open(&v.drive, d, v.win);
     if (v.dynamic) {
         v.layout_atom = XInternAtom(d, "_QEMU_CARPLAY_LAYOUT", False);
         v.request_atom = XInternAtom(d, "_QEMU_CARPLAY_REQUEST", False);
@@ -1565,6 +1574,7 @@ int main(int argc, char **argv) {
         present_clock_open(&v.clock, DisplayString(d), DefaultRootWindow(d));
 #endif
     int status = run(&v, close_atom, protocols, input);
+    drive_hud_close(&v.drive);
     settings_clear_hotspot_info(&v.settings);
 #ifdef ALLPLAY_PRESENT_CLOCK
     present_clock_close(&v.clock);
