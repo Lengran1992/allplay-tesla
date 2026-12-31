@@ -2,8 +2,8 @@
 //
 // The QtCar plugin publishes VAPI_vehicleSpeed (mph) converted to km/h as the
 // X11 root property _ALLPLAY_SPEED_V1 (CARDINAL/32). This header samples a
-// single root pixel to follow the CarPlay dark/light theme and renders a
-// 78x156 km/h badge into the composed frame at (19, 193).
+// single pixel of the composed viewer frame to follow the CarPlay dark/light
+// theme and renders a 78x156 km/h badge into that frame at (19, 193).
 #ifndef ALLPLAY_DRIVE_HUD_H
 #define ALLPLAY_DRIVE_HUD_H
 
@@ -25,9 +25,15 @@
 #define DRIVE_SPEED_X 19
 #define DRIVE_SPEED_Y 193
 
+// Background probe: right of the badge, clear of its text, inside the
+// composed viewer frame (not the redirected window, which QtCar keeps off
+// screen and which only holds stale backing pixels).
+#define DRIVE_THEME_SAMPLE_X 130
+#define DRIVE_THEME_SAMPLE_Y 270
+
 typedef struct {
     Display *d;
-    Window root, win;
+    Window root;
     Atom speed_atom;
     int speed, speed_shown;
     bool light_theme, theme_shown;
@@ -56,40 +62,40 @@ static int drive_hud_silent_error(Display *d, XErrorEvent *e) {
     return 0;
 }
 
-static void drive_hud_detect_theme(DriveHud *h) {
-    if (!h->d || !h->win) return;
+static void drive_hud_detect_theme(DriveHud *h, Drawable surface, int width, int height) {
+    if (!h->d || !surface) return;
     int64_t now = drive_hud_us();
     if (now - h->last_theme_us < 500000) return;
     h->last_theme_us = now;
-    // The viewer window can still be unmapped or smaller than the sample point
-    // during cold start; XGetImage on such a drawable raises BadMatch and would
-    // otherwise terminate the process. Ignore X errors for this probe only.
+    if (width <= DRIVE_THEME_SAMPLE_X || height <= DRIVE_THEME_SAMPLE_Y) return;
+    // Read from the composed frame pixmap that is drawn and presented, not
+    // from the X window: QtCar redirects/composites the viewer off screen, so
+    // window pixels stay at stale backing values and never follow the theme.
+    // Ignore X errors for this probe only; a mid-resize drawable raises
+    // BadMatch and would otherwise terminate the process.
     XErrorHandler prev = XSetErrorHandler(drive_hud_silent_error);
-    XWindowAttributes wa;
-    bool ok = XGetWindowAttributes(h->d, h->win, &wa) == Success &&
-              wa.map_state == IsViewable && wa.width > 130 && wa.height > 270;
-    if (ok) {
-        XImage *img = XGetImage(h->d, h->win, 130, 270, 1, 1, AllPlanes, ZPixmap);
-        XSync(h->d, False);
-        if (img) {
-            unsigned long pixel = XGetPixel(img, 0, 0);
-            unsigned rs = drive_hud_mask_shift(img->red_mask);
-            unsigned gs = drive_hud_mask_shift(img->green_mask);
-            unsigned bs = drive_hud_mask_shift(img->blue_mask);
-            unsigned r = (unsigned)((pixel & img->red_mask) >> rs);
-            unsigned g = (unsigned)((pixel & img->green_mask) >> gs);
-            unsigned b = (unsigned)((pixel & img->blue_mask) >> bs);
-            XDestroyImage(img);
-            unsigned lum = 299 * r + 587 * g + 114 * b;
-            h->light_theme = lum >= 129000;
-        }
-    } else {
-        XSync(h->d, False);
+    XImage *img = XGetImage(h->d, surface, DRIVE_THEME_SAMPLE_X, DRIVE_THEME_SAMPLE_Y,
+                            1, 1, AllPlanes, ZPixmap);
+    XSync(h->d, False);
+    if (img) {
+        unsigned long pixel = XGetPixel(img, 0, 0);
+        // Pixmap images can report empty masks; fall back to the default
+        // visual's channel layout for the same depth.
+        Visual *vis = DefaultVisual(h->d, DefaultScreen(h->d));
+        unsigned long rm = img->red_mask ? img->red_mask : vis->red_mask;
+        unsigned long gm = img->green_mask ? img->green_mask : vis->green_mask;
+        unsigned long bm = img->blue_mask ? img->blue_mask : vis->blue_mask;
+        unsigned r = (unsigned)((pixel & rm) >> drive_hud_mask_shift(rm));
+        unsigned g = (unsigned)((pixel & gm) >> drive_hud_mask_shift(gm));
+        unsigned b = (unsigned)((pixel & bm) >> drive_hud_mask_shift(bm));
+        XDestroyImage(img);
+        unsigned lum = 299 * r + 587 * g + 114 * b;
+        h->light_theme = lum >= 129000;
     }
     XSetErrorHandler(prev);
 }
 
-static void drive_hud_poll(DriveHud *h) {
+static void drive_hud_poll(DriveHud *h, Drawable surface, int width, int height) {
     if (!h->d) return;
     Atom actual = None;
     int format = 0;
@@ -107,7 +113,7 @@ static void drive_hud_poll(DriveHud *h) {
         h->speed = speed;
         h->last_theme_us = 0;  // force a theme sample on speed change
     }
-    drive_hud_detect_theme(h);
+    drive_hud_detect_theme(h, surface, width, height);
 }
 
 static Picture drive_hud_speed_picture(DriveHud *h) {
@@ -173,11 +179,10 @@ static Picture drive_hud_speed_picture(DriveHud *h) {
     return h->speed_picture;
 }
 
-static void drive_hud_open(DriveHud *h, Display *d, Window win) {
+static void drive_hud_open(DriveHud *h, Display *d) {
     memset(h, 0, sizeof *h);
     h->d = d;
     h->root = DefaultRootWindow(d);
-    h->win = win;
     h->speed_atom = XInternAtom(d, ALLPLAY_SPEED_ATOM, False);
     h->speed = h->speed_shown = -1;
 }

@@ -59,6 +59,7 @@ typedef struct {
     Window win;
     Pixmap frame;
     Picture source, target, back;
+    Pixmap back_pixmap;
     XImage *image;
     GC gc;
     Size video, window;
@@ -219,7 +220,12 @@ static Picture rgb_picture(const View *v, int w, int h) {
 static void layout(View *v, Size size, bool resize) {
     if (v->allplay && (!v->back || size.w != v->window.w || size.h != v->window.h)) {
         if (v->back) XRenderFreePicture(v->d, v->back);
-        v->back = rgb_picture(v, size.w, size.h);
+        if (v->back_pixmap) XFreePixmap(v->d, v->back_pixmap);
+        // Keep the backing pixmap id: the speed HUD samples this composed
+        // frame for theme detection (the X window is redirected off screen).
+        XRenderPictFormat *fmt = XRenderFindVisualFormat(v->d, DefaultVisual(v->d, DefaultScreen(v->d)));
+        v->back_pixmap = XCreatePixmap(v->d, v->win, size.w, size.h, fmt->depth);
+        v->back = XRenderCreatePicture(v->d, v->back_pixmap, fmt, 0, NULL);
     }
     v->window = size;
     Rect src = source_area(v);
@@ -485,7 +491,7 @@ static void present(View *v) {
         fill_background(v, r.x + r.w, r.y, w - r.x - r.w, r.h);
         compose_toolbar(v);
         if (v->settings.speed_hud) {
-            drive_hud_poll(&v->drive);
+            drive_hud_poll(&v->drive, v->back_pixmap, v->window.w, v->window.h);
             Picture speed = drive_hud_speed_picture(&v->drive);
             if (speed)
                 XRenderComposite(v->d, PictOpOver, speed, None, v->back,
@@ -1604,7 +1610,7 @@ int main(int argc, char **argv) {
         }
     }
     layout(&v, v.window, false);
-    drive_hud_open(&v.drive, d, v.win);
+    drive_hud_open(&v.drive, d);
     if (v.dynamic) {
         v.layout_atom = XInternAtom(d, "_QEMU_CARPLAY_LAYOUT", False);
         v.request_atom = XInternAtom(d, "_QEMU_CARPLAY_REQUEST", False);
@@ -1645,6 +1651,7 @@ int main(int argc, char **argv) {
     if (v.hud.picture) XRenderFreePicture(d, v.hud.picture);
     if (v.hud.underlay) XRenderFreePicture(d, v.hud.underlay);
     if (v.back) XRenderFreePicture(d, v.back);
+    if (v.back_pixmap) XFreePixmap(d, v.back_pixmap);
     if (v.park.frame) XFreePixmap(d, v.park.frame);
     if (v.overlay) XRenderFreePicture(d, v.overlay);
     XRenderFreePicture(d, v.source);
