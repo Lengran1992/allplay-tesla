@@ -34,6 +34,10 @@ enum {
 // Viewer-owned preference: CARDINAL/32, 1 shows the settings entry on the
 // CarPlay status bar, 0 hides it. Missing means on, preserving original UI.
 #define ALLPLAY_STATUS_SETTINGS_ATOM "_ALLPLAY_STATUS_SETTINGS_V1"
+// Viewer-owned preference: CARDINAL/32, 1 shows the "设置" / "全屏" labels
+// on the CarPlay status bar, 0 hides the text while keeping the icons.
+// Missing means on, preserving original UI.
+#define ALLPLAY_STATUS_TEXT_ATOM "_ALLPLAY_STATUS_TEXT_V1"
 // Receiver -> viewer: tapping the CarPlay OEM ("Tesla") icon sends requestUI;
 // the receiver increments this root CARDINAL so the viewer opens AllPlay settings.
 #define ALLPLAY_SETTINGS_REQUEST_ATOM "_ALLPLAY_SETTINGS_REQUEST_V1"

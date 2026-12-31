@@ -204,7 +204,7 @@ enum {
     TAB_X = MARGIN + TAB_W/2,
     CONTENT_TOP = TAB_Y + TAB_H/2 + 12,
     CONTENT_SHIFT = 76, VEHICLE_TOP = CONTENT_TOP + 58, GROUP_GAP = 56,
-    SWITCH_X = PAGE_W - 150, STATS_X = SWITCH_X - 178,
+    SWITCH_X = PAGE_W - 150,
     FIRST_Y = 246, ROW_H = 114, DEVICES_Y = 468, LIST_Y = 518,
     DEVICE_ROW_H = 88, ADVANCED_HEADER_H = 64, ADVANCED_ROW_H = 80,
     HOTSPOT_INFO_H = 64,
@@ -250,11 +250,11 @@ static int hotspot_info_height(const AllPlaySettings *s) {
 
 // Window layout has its own tab with a fixed four-row group.
 #define WINDOW_TOP VEHICLE_TOP
-#define WINDOW_ROWS 4
+#define WINDOW_ROWS 5
 
 typedef struct {
     int top, height;
-    int speed_y, va_y, sim_y, geofence_y;
+    int speed_y, va_y, sim_y, geofence_y, stats_y;
 } VehicleLayout;
 
 static VehicleLayout vehicle_layout(const AllPlaySettings *s) {
@@ -264,6 +264,7 @@ static VehicleLayout vehicle_layout(const AllPlaySettings *s) {
     l.va_y = y + ADVANCED_ROW_H/2;          y += ADVANCED_ROW_H;
     l.sim_y = y + ADVANCED_ROW_H/2;         y += ADVANCED_ROW_H + hotspot_info_height(s);
     l.geofence_y = y + ADVANCED_ROW_H/2;    y += ADVANCED_ROW_H;
+    l.stats_y = y + ADVANCED_ROW_H/2;       y += ADVANCED_ROW_H;
     l.height = y - l.top;
     return l;
 }
@@ -474,6 +475,8 @@ static SettingsAction vehicle_action(const AllPlaySettings *s, double y) {
     if (y < sim_h) return y < ADVANCED_ROW_H ? confirmed_action(s, true) : SETTINGS_DISABLED;
     y -= sim_h;
     if (y < ADVANCED_ROW_H) return SETTINGS_GEOFENCE;
+    y -= ADVANCED_ROW_H;
+    if (y < ADVANCED_ROW_H) return SETTINGS_STATS;
     return SETTINGS_DISABLED;
 }
 
@@ -482,6 +485,8 @@ static SettingsAction window_action(const AllPlaySettings *s, double x, double y
     y -= WINDOW_TOP;
     if (y < 0 || y >= WINDOW_ROWS * ADVANCED_ROW_H) return SETTINGS_NONE;
     if (y < ADVANCED_ROW_H) return SETTINGS_STATUS_SETTINGS;
+    y -= ADVANCED_ROW_H;
+    if (y < ADVANCED_ROW_H) return SETTINGS_STATUS_TEXT;
     y -= ADVANCED_ROW_H;
     if (y < ADVANCED_ROW_H) return SETTINGS_FIXED_SIZE;
     y -= ADVANCED_ROW_H;
@@ -527,7 +532,6 @@ SettingsAction settings_hit(const AllPlaySettings *s, int w, int h, long x, long
     if (py >= BACK_Y-48 && py < HEADER_H) {
         if (px >= BACK_X-48 && px < BACK_X+48)
             return searching(s) ? SETTINGS_CANCEL_SEARCH : SETTINGS_BACK;
-        if (s->native && px >= STATS_X-24 && px < PAGE_W-MARGIN) return SETTINGS_STATS;
     }
     if (py >= TAB_Y - TAB_H/2 && py < TAB_Y + TAB_H/2) {
         for (int i = 0; i < 3; ++i) {
@@ -653,7 +657,10 @@ void settings_activate(AllPlaySettings *s, SettingsAction action) {
         if (s->tab != 2 || !s->open || searching(s) || s->confirm_id[0]) break;
         s->speed_hud = !s->speed_hud;
         break;
-    case SETTINGS_STATS: s->show_stats = !s->show_stats; break;
+    case SETTINGS_STATS:
+        if (s->tab != 2 || !s->native || !s->open || searching(s) || s->confirm_id[0]) break;
+        s->show_stats = !s->show_stats;
+        break;
     case SETTINGS_BLUETOOTH:
         end_search(s, true);
         toggle(&s->bluetooth, "bluetooth");
@@ -663,12 +670,14 @@ void settings_activate(AllPlaySettings *s, SettingsAction action) {
         toggle(&s->hotspot, "hotspot");
         break;
     case SETTINGS_STATUS_SETTINGS:
+    case SETTINGS_STATUS_TEXT:
     case SETTINGS_FIXED_SIZE:
     case SETTINGS_AUTO_RESTORE:
     case SETTINGS_DELAY_DECREASE:
     case SETTINGS_DELAY_INCREASE:
         if (s->tab != 1 || !s->native || !s->open || searching(s) || s->confirm_id[0]) break;
         if (action == SETTINGS_STATUS_SETTINGS) s->status_settings = !s->status_settings;
+        if (action == SETTINGS_STATUS_TEXT) s->status_text = !s->status_text;
         if (action == SETTINGS_FIXED_SIZE) s->fixed_size = !s->fixed_size;
         if (action == SETTINGS_AUTO_RESTORE) s->auto_restore = !s->auto_restore;
         if (action == SETTINGS_DELAY_DECREASE && s->restore_seconds > ALLPLAY_RESTORE_MIN_SECONDS)
@@ -783,20 +792,29 @@ static void toolbar(cairo_t *c, const AllPlaySettings *s) {
     const bool rail = bar.position == SETTINGS_RAIL;
     const bool controls = s->layout_flags & ALLPLAY_CONTROLS;
     const SettingsAction action = width_action(s->layout_flags);
-    // Hide the settings entry on the CarPlay status bar when turned off.
     // The waiting / first-pair page always keeps the original toolbar.
+    const bool labels = s->status_page || s->status_text;
+    // Hide the settings entry on the CarPlay status bar when turned off.
+    // The remaining fullscreen control sits at the midpoint of both icons.
     if (!s->status_page && !s->status_settings) {
         if (!controls) return;
-        int ix = w/2 - (rail ? 0 : 35), iy = h/2 - (rail ? 13 : 0);
+        int cx = w/2, cy = h/2;
+        int ix = labels ? cx - (rail ? 0 : 35) : cx;
+        int iy = labels ? cy - (rail ? 13 : 0) : cy;
         color(c, action == SETTINGS_DISABLED ? 0x999999 : ink);
         width_icon(c, ix, iy, action == SETTINGS_SHRINK);
+        if (labels) {
+            const char *text = action == SETTINGS_SHRINK ? "收窄" : "全屏";
+            carplay_label(c, text, cx + (rail ? 0 : 19), cy + (rail ? 19 : 0), rail ? 19 : 24, true);
+        }
         return;
     }
     for (int i = 0; i <= (int)controls; ++i) {
         bool resize = controls && i == 0;
         int cx = rail ? w/2 : STRIP_STEP/2 + i*STRIP_STEP;
         int cy = rail ? RAIL_STEP/2 + i*RAIL_STEP : h/2;
-        int ix = cx - (rail ? 0 : 35), iy = cy - (rail ? 13 : 0);
+        int ix = labels ? cx - (rail ? 0 : 35) : cx;
+        int iy = labels ? cy - (rail ? 13 : 0) : cy;
         if (resize) {
             color(c, action == SETTINGS_DISABLED ? 0x999999 : ink);
             width_icon(c, ix, iy, action == SETTINGS_SHRINK);
@@ -804,8 +822,10 @@ static void toolbar(cairo_t *c, const AllPlaySettings *s) {
             color(c, ink);
             gear_icon(c, ix, iy, .78);
         }
-        const char *text = resize ? (action == SETTINGS_SHRINK ? "收窄" : "全屏") : "设置";
-        carplay_label(c, text, cx + (rail ? 0 : 19), cy + (rail ? 19 : 0), rail ? 19 : 24, true);
+        if (labels) {
+            const char *text = resize ? (action == SETTINGS_SHRINK ? "收窄" : "全屏") : "设置";
+            carplay_label(c, text, cx + (rail ? 0 : 19), cy + (rail ? 19 : 0), rail ? 19 : 24, true);
+        }
     }
 }
 
@@ -1154,6 +1174,41 @@ static void draw_status_settings(cairo_t *c, const AllPlaySettings *s, int y) {
     draw_switch(c, y, s->status_settings);
 }
 
+static void draw_status_text(cairo_t *c, const AllPlaySettings *s, int y) {
+    begin_advanced_icon(c, y);
+    carplay_rounded(c, 0, 0, 40, 26, 6);
+    cairo_stroke(c);
+    cairo_move_to(c, -12, -5);
+    cairo_line_to(c, -2, -5);
+    cairo_move_to(c, 2, -5);
+    cairo_line_to(c, 12, -5);
+    cairo_move_to(c, -12, 5);
+    cairo_line_to(c, 6, 5);
+    cairo_stroke(c);
+    cairo_restore(c);
+    label(c, "设置及全屏文本", 188, y - 13, 30, true, INK);
+    label(c, "显示或隐藏状态栏「设置」和「全屏」文字", 188, y + 18, 21, false, SECONDARY);
+    draw_switch(c, y, s->status_text);
+}
+
+static void draw_stats(cairo_t *c, const AllPlaySettings *s, int y) {
+    begin_advanced_icon(c, y);
+    cairo_set_line_width(c, 2.5);
+    cairo_move_to(c, -17, 14);
+    cairo_line_to(c, 17, 14);
+    cairo_stroke(c);
+    carplay_rounded(c, -10, 5, 7, 12, 2);
+    cairo_fill(c);
+    carplay_rounded(c, 0, -1, 7, 24, 2);
+    cairo_fill(c);
+    carplay_rounded(c, 10, 3, 7, 16, 2);
+    cairo_fill(c);
+    cairo_restore(c);
+    label(c, "调试信息", 188, y - 13, 30, true, INK);
+    label(c, "在 CarPlay 画面显示解码与帧率等调试信息", 188, y + 18, 21, false, SECONDARY);
+    draw_switch(c, y, s->show_stats);
+}
+
 static void draw_fixed_size(cairo_t *c, const AllPlaySettings *s, int y) {
     begin_advanced_icon(c, y);
     carplay_rounded(c, 0, 0, 40, 34, 5);
@@ -1218,11 +1273,23 @@ static void draw_restore_delay(cairo_t *c, const AllPlaySettings *s, int y) {
 
 static void draw_speed_hud(cairo_t *c, const AllPlaySettings *s, int y) {
     begin_advanced_icon(c, y);
-    cairo_arc(c, 0, 0, 17, .75*tau, .25*tau);
+    cairo_arc(c, 0, 0, 18, 0, tau);
     cairo_stroke(c);
-    cairo_move_to(c, 0, 0);
-    cairo_line_to(c, 11, -7);
+    cairo_set_line_width(c, 2);
+    const double ticks[8][4] = {
+        {0, -11, 0, -14}, {8, -8, 10, -10}, {11, 0, 14, 0}, {8, 8, 10, 10},
+        {0, 11, 0, 14}, {-8, 8, -10, 10}, {-11, 0, -14, 0}, {-8, -8, -10, -10}
+    };
+    for (int i = 0; i < 8; ++i) {
+        cairo_move_to(c, ticks[i][0], ticks[i][1]);
+        cairo_line_to(c, ticks[i][2], ticks[i][3]);
+    }
     cairo_stroke(c);
+    cairo_set_line_width(c, 3);
+    cairo_move_to(c, -2, 2);
+    cairo_line_to(c, 9, -9);
+    cairo_stroke(c);
+    disc(c, 0, 0, 2.5, ICON);
     cairo_restore(c);
     label(c, "车速显示", 188, y - 13, 30, true, INK);
     label(c, "CarPlay 状态栏显示实时车速", 188, y + 18, 21, false, SECONDARY);
@@ -1256,6 +1323,8 @@ static void vehicle_settings(cairo_t *c, const AllPlaySettings *s) {
     int y = l.top + 3*ADVANCED_ROW_H + hotspot_info_height(s);
     divider(c, y);
     draw_geofence(c, s, l.geofence_y);
+    divider(c, l.top + 4*ADVANCED_ROW_H + hotspot_info_height(s));
+    draw_stats(c, s, l.stats_y);
 }
 
 static void window_settings(cairo_t *c, const AllPlaySettings *s) {
@@ -1267,11 +1336,13 @@ static void window_settings(cairo_t *c, const AllPlaySettings *s) {
     cairo_fill(c);
     draw_status_settings(c, s, top + ADVANCED_ROW_H/2);
     divider(c, top + ADVANCED_ROW_H);
-    draw_fixed_size(c, s, top + 3*ADVANCED_ROW_H/2);
+    draw_status_text(c, s, top + 3*ADVANCED_ROW_H/2);
     divider(c, top + 2*ADVANCED_ROW_H);
-    draw_auto_restore(c, s, top + 5*ADVANCED_ROW_H/2);
+    draw_fixed_size(c, s, top + 5*ADVANCED_ROW_H/2);
     divider(c, top + 3*ADVANCED_ROW_H);
-    draw_restore_delay(c, s, top + 7*ADVANCED_ROW_H/2);
+    draw_auto_restore(c, s, top + 7*ADVANCED_ROW_H/2);
+    divider(c, top + 4*ADVANCED_ROW_H);
+    draw_restore_delay(c, s, top + 9*ADVANCED_ROW_H/2);
 }
 
 static void devices(cairo_t *c, const AllPlaySettings *s) {
@@ -1371,10 +1442,6 @@ void settings_draw(cairo_t *c, const AllPlaySettings *s, int w, int h) {
     arrow(c, BACK_X - 1, BACK_Y, -12, true);
     label(c, "AllPlay 设置", 146, BACK_Y, 38, true, INK);
     label(c, "版本 " ALLPLAY_VERSION, 420, BACK_Y, 20, false, MUTED);
-    if (s->native) {
-        label(c, "调试信息", STATS_X, BACK_Y, 26, true, SECTION);
-        draw_switch(c, BACK_Y, s->show_stats);
-    }
     draw_tabs(c, s);
     // Keep navigation, tabs and confirmation fixed while the list moves beneath.
     double body = (h / scale + PAGE_H) / 2 - CONTENT_TOP;

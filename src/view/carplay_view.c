@@ -86,7 +86,7 @@ typedef struct {
     ParkOverlay park;
     bool pacing_off;
     Atom layout_atom, request_atom, touch_atom, restore_atom, fixed_size_atom, geofence_atom;
-    Atom speed_hud_atom, status_settings_atom;
+    Atom speed_hud_atom, status_settings_atom, status_text_atom;
     Atom ota_atom, ota_status_atom;
     Atom settings_request_atom;
     unsigned long last_settings_request;
@@ -882,6 +882,7 @@ static bool settings_touch(View *v, int phase, long x, long y) {
         const bool geofence = v->settings.geofence;
         const bool speed_hud = v->settings.speed_hud;
         const bool status_settings = v->settings.status_settings;
+        const bool status_text = v->settings.status_text;
         settings_activate(&v->settings, hit);
         if (v->fixed_size_atom && fixed_size != v->settings.fixed_size) {
             const unsigned long value = v->settings.fixed_size;
@@ -911,6 +912,12 @@ static bool settings_touch(View *v, int phase, long x, long y) {
         if (v->status_settings_atom && status_settings != v->settings.status_settings) {
             const unsigned long value = v->settings.status_settings;
             XChangeProperty(v->d, DefaultRootWindow(v->d), v->status_settings_atom, XA_CARDINAL,
+                            32, PropModeReplace, (const unsigned char *)&value, 1);
+            XFlush(v->d);
+        }
+        if (v->status_text_atom && status_text != v->settings.status_text) {
+            const unsigned long value = v->settings.status_text;
+            XChangeProperty(v->d, DefaultRootWindow(v->d), v->status_text_atom, XA_CARDINAL,
                             32, PropModeReplace, (const unsigned char *)&value, 1);
             XFlush(v->d);
         }
@@ -1427,7 +1434,7 @@ static int run(View *v, Atom close_atom, Atom protocols, Atom input) {
 
 int main(int argc, char **argv) {
     View v = {.video = {1280, 720}, .window = {1180, 980}, .demo = true, .heartbeat = -1,
-              .settings = {.speed_hud = true, .status_settings = true}};
+              .settings = {.speed_hud = true, .status_settings = true, .status_text = true}};
     Window parent = None;
     bool offscreen = false, standalone = false;
     for (int i = 1; i < argc; ++i) {
@@ -1585,6 +1592,8 @@ int main(int argc, char **argv) {
         v.settings.speed_hud = allplay_read_speed_hud(d, v.speed_hud_atom);
         v.status_settings_atom = XInternAtom(d, ALLPLAY_STATUS_SETTINGS_ATOM, False);
         v.settings.status_settings = allplay_read_status_settings(d, v.status_settings_atom);
+        v.status_text_atom = XInternAtom(d, ALLPLAY_STATUS_TEXT_ATOM, False);
+        v.settings.status_text = allplay_read_status_text(d, v.status_text_atom);
     }
     XMapWindow(d, v.win);
     if (standalone || v.qtcar_native) {
