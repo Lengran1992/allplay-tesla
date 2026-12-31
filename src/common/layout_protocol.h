@@ -28,6 +28,9 @@ enum {
 // SPEED is CARDINAL/32 km/h (deleted when invalid); TRACK is UTF8_STRING
 // with "title\nartist\nart_url" (art_url optional, http(s) only).
 #define ALLPLAY_SPEED_ATOM "_ALLPLAY_SPEED_V1"
+// Viewer-owned preference: CARDINAL/32, 1 shows the km/h HUD, 0 hides it.
+// Missing means on, preserving the original appearance on a fresh session.
+#define ALLPLAY_SPEED_HUD_ATOM "_ALLPLAY_SPEED_HUD_V1"
 // Receiver -> viewer: tapping the CarPlay OEM ("Tesla") icon sends requestUI;
 // the receiver increments this root CARDINAL so the viewer opens AllPlay settings.
 #define ALLPLAY_SETTINGS_REQUEST_ATOM "_ALLPLAY_SETTINGS_REQUEST_V1"

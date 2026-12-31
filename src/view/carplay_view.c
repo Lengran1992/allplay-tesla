@@ -86,6 +86,7 @@ typedef struct {
     ParkOverlay park;
     bool pacing_off;
     Atom layout_atom, request_atom, touch_atom, restore_atom, fixed_size_atom, geofence_atom;
+    Atom speed_hud_atom;
     Atom ota_atom, ota_status_atom;
     Atom settings_request_atom;
     unsigned long last_settings_request;
@@ -483,12 +484,14 @@ static void present(View *v) {
         fill_background(v, 0, r.y, r.x, r.h);
         fill_background(v, r.x + r.w, r.y, w - r.x - r.w, r.h);
         compose_toolbar(v);
-        drive_hud_poll(&v->drive);
-        Picture speed = drive_hud_speed_picture(&v->drive);
-        if (speed)
-            XRenderComposite(v->d, PictOpOver, speed, None, v->back,
-                             0, 0, 0, 0, DRIVE_SPEED_X, DRIVE_SPEED_Y,
-                             DRIVE_SPEED_W, DRIVE_SPEED_H);
+        if (v->settings.speed_hud) {
+            drive_hud_poll(&v->drive);
+            Picture speed = drive_hud_speed_picture(&v->drive);
+            if (speed)
+                XRenderComposite(v->d, PictOpOver, speed, None, v->back,
+                                 0, 0, 0, 0, DRIVE_SPEED_X, DRIVE_SPEED_Y,
+                                 DRIVE_SPEED_W, DRIVE_SPEED_H);
+        }
         present_hud(v, true);
         submit_region(v, 0, 0, w, h);
     }
@@ -877,6 +880,7 @@ static bool settings_touch(View *v, int phase, long x, long y) {
         const bool auto_restore = v->settings.auto_restore;
         const unsigned seconds = v->settings.restore_seconds;
         const bool geofence = v->settings.geofence;
+        const bool speed_hud = v->settings.speed_hud;
         settings_activate(&v->settings, hit);
         if (v->fixed_size_atom && fixed_size != v->settings.fixed_size) {
             const unsigned long value = v->settings.fixed_size;
@@ -894,6 +898,12 @@ static bool settings_touch(View *v, int phase, long x, long y) {
         if (v->geofence_atom && geofence != v->settings.geofence) {
             const unsigned long value = v->settings.geofence;
             XChangeProperty(v->d, DefaultRootWindow(v->d), v->geofence_atom, XA_CARDINAL,
+                            32, PropModeReplace, (const unsigned char *)&value, 1);
+            XFlush(v->d);
+        }
+        if (v->speed_hud_atom && speed_hud != v->settings.speed_hud) {
+            const unsigned long value = v->settings.speed_hud;
+            XChangeProperty(v->d, DefaultRootWindow(v->d), v->speed_hud_atom, XA_CARDINAL,
                             32, PropModeReplace, (const unsigned char *)&value, 1);
             XFlush(v->d);
         }
@@ -1409,7 +1419,8 @@ static int run(View *v, Atom close_atom, Atom protocols, Atom input) {
 }
 
 int main(int argc, char **argv) {
-    View v = {.video = {1280, 720}, .window = {1180, 980}, .demo = true, .heartbeat = -1};
+    View v = {.video = {1280, 720}, .window = {1180, 980}, .demo = true, .heartbeat = -1,
+              .settings = {.speed_hud = true}};
     Window parent = None;
     bool offscreen = false, standalone = false;
     for (int i = 1; i < argc; ++i) {
@@ -1563,6 +1574,8 @@ int main(int argc, char **argv) {
         v.settings.restore_seconds = restore.seconds;
         v.geofence_atom = XInternAtom(d, ALLPLAY_GEOFENCE_ATOM, False);
         v.settings.geofence = allplay_read_geofence(d, v.geofence_atom);
+        v.speed_hud_atom = XInternAtom(d, ALLPLAY_SPEED_HUD_ATOM, False);
+        v.settings.speed_hud = allplay_read_speed_hud(d, v.speed_hud_atom);
     }
     XMapWindow(d, v.win);
     if (standalone || v.qtcar_native) {

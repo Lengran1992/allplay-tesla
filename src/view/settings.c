@@ -200,6 +200,10 @@ static bool refresh_switches(AllPlaySettings *s, long long now) {
 enum {
     PAGE_W = 1180, MARGIN = 64, BACK_X = 86, BACK_Y = 66,
     HEADER_H = BACK_Y + 48,
+    TAB_Y = HEADER_H + 44, TAB_W = 246, TAB_H = 52, TAB_GAP = 16,
+    TAB_X = MARGIN + TAB_W/2,
+    CONTENT_TOP = TAB_Y + TAB_H/2 + 12,
+    CONTENT_SHIFT = 76, VEHICLE_TOP = HEADER_H + 120, GROUP_GAP = 56,
     SWITCH_X = PAGE_W - 150, STATS_X = SWITCH_X - 178,
     FIRST_Y = 246, ROW_H = 114, DEVICES_Y = 468, LIST_Y = 518,
     DEVICE_ROW_H = 88, ADVANCED_HEADER_H = 64, ADVANCED_ROW_H = 80,
@@ -240,24 +244,42 @@ static int device_rows(const AllPlaySettings *s) {
     return (int)(count - first);
 }
 
-static int advanced_top(const AllPlaySettings *s) {
-    return LIST_Y + device_rows(s) * DEVICE_ROW_H + ADVANCED_HEADER_H;
-}
-
 static int hotspot_info_height(const AllPlaySettings *s) {
     return s->hotspot_info.value.ssid[0] ? HOTSPOT_INFO_H : 0;
 }
 
-static int advanced_height(const AllPlaySettings *s) {
-    return ADVANCED_ROW_H * (s->native ? 6 : 2) + hotspot_info_height(s);
+// Window layout sits directly under the visible device rows so a single
+// paired phone leaves no dead gap and all three controls fit on one screen.
+#define WINDOW_ROWS 3
+static int window_top(const AllPlaySettings *s) {
+    return LIST_Y + device_rows(s) * DEVICE_ROW_H + GROUP_GAP;
+}
+
+typedef struct {
+    int top, height;
+    int speed_y, va_y, sim_y, geofence_y;
+} VehicleLayout;
+
+static VehicleLayout vehicle_layout(const AllPlaySettings *s) {
+    VehicleLayout l = {.top = VEHICLE_TOP};
+    int y = l.top;
+    l.speed_y = y + ADVANCED_ROW_H/2;       y += ADVANCED_ROW_H;
+    l.va_y = y + ADVANCED_ROW_H/2;          y += ADVANCED_ROW_H;
+    l.sim_y = y + ADVANCED_ROW_H/2;         y += ADVANCED_ROW_H + hotspot_info_height(s);
+    l.geofence_y = y + ADVANCED_ROW_H/2;    y += ADVANCED_ROW_H;
+    l.height = y - l.top;
+    return l;
 }
 
 // The original settings page defines the initial scale and top inset.
-// New rows extend below it without shrinking controls on a short display.
+// Each tab extends below it without shrinking controls on a short display.
 static int scroll_limit(const AllPlaySettings *s, int w, int h) {
     if (!s->open || searching(s)) return 0;
     double scale = page_scale(w, h);
-    int bottom = advanced_top(s) + advanced_height(s) + BOTTOM_PAD;
+    int bottom = s->tab == 0
+        ? (s->native ? window_top(s) + WINDOW_ROWS * ADVANCED_ROW_H
+                     : LIST_Y + device_rows(s) * DEVICE_ROW_H) + CONTENT_SHIFT + BOTTOM_PAD
+        : VEHICLE_TOP + vehicle_layout(s).height + BOTTOM_PAD;
     double overflow = (h - PAGE_H * scale) / 2 + bottom * scale - h;
     return overflow > 0 ? (int)(overflow + .5) : 0;
 }
@@ -442,22 +464,34 @@ static SettingsAction confirmed_action(const AllPlaySettings *s, bool sim) {
     return control->state ? SETTINGS_VA_BLOCK_OFF : SETTINGS_VA_BLOCK_ON;
 }
 
-static SettingsAction advanced_action(const AllPlaySettings *s, double x, double y) {
+static SettingsAction vehicle_action(const AllPlaySettings *s, double y) {
+    const VehicleLayout l = vehicle_layout(s);
+    if (y < l.top || y >= l.top + l.height) return SETTINGS_NONE;
+    y -= l.top;
+    if (y < ADVANCED_ROW_H) return SETTINGS_SPEED_HUD;
+    y -= ADVANCED_ROW_H;
     if (y < ADVANCED_ROW_H) return confirmed_action(s, false);
-    if (y < 2 * ADVANCED_ROW_H) return confirmed_action(s, true);
-    y -= hotspot_info_height(s);
-    if (y < 2 * ADVANCED_ROW_H) return SETTINGS_DISABLED;
-    if (y < 3 * ADVANCED_ROW_H) return SETTINGS_FIXED_SIZE;
-    if (y < 4 * ADVANCED_ROW_H) return SETTINGS_AUTO_RESTORE;
-    if (y < 5 * ADVANCED_ROW_H) {
-        x -= DELAY_X;
-        if (x >= -3*DELAY_STEP/2 && x < -DELAY_STEP/2 &&
-            s->restore_seconds > ALLPLAY_RESTORE_MIN_SECONDS) return SETTINGS_DELAY_DECREASE;
-        if (x >= DELAY_STEP/2 && x < 3*DELAY_STEP/2 &&
-            s->restore_seconds < ALLPLAY_RESTORE_MAX_SECONDS) return SETTINGS_DELAY_INCREASE;
-        return SETTINGS_DISABLED;
-    }
-    if (y < 6 * ADVANCED_ROW_H) return SETTINGS_GEOFENCE;
+    y -= ADVANCED_ROW_H;
+    int sim_h = ADVANCED_ROW_H + hotspot_info_height(s);
+    if (y < sim_h) return y < ADVANCED_ROW_H ? confirmed_action(s, true) : SETTINGS_DISABLED;
+    y -= sim_h;
+    if (y < ADVANCED_ROW_H) return SETTINGS_GEOFENCE;
+    return SETTINGS_DISABLED;
+}
+
+static SettingsAction window_action(const AllPlaySettings *s, double x, double y) {
+    if (!s->native) return SETTINGS_NONE;
+    y -= window_top(s);
+    if (y < 0 || y >= WINDOW_ROWS * ADVANCED_ROW_H) return SETTINGS_NONE;
+    if (y < ADVANCED_ROW_H) return SETTINGS_FIXED_SIZE;
+    y -= ADVANCED_ROW_H;
+    if (y < ADVANCED_ROW_H) return SETTINGS_AUTO_RESTORE;
+    y -= ADVANCED_ROW_H;
+    x -= DELAY_X;
+    if (x >= -3*DELAY_STEP/2 && x < -DELAY_STEP/2 &&
+        s->restore_seconds > ALLPLAY_RESTORE_MIN_SECONDS) return SETTINGS_DELAY_DECREASE;
+    if (x >= DELAY_STEP/2 && x < 3*DELAY_STEP/2 &&
+        s->restore_seconds < ALLPLAY_RESTORE_MAX_SECONDS) return SETTINGS_DELAY_INCREASE;
     return SETTINGS_DISABLED;
 }
 
@@ -491,13 +525,17 @@ SettingsAction settings_hit(const AllPlaySettings *s, int w, int h, long x, long
             return searching(s) ? SETTINGS_CANCEL_SEARCH : SETTINGS_BACK;
         if (s->native && px >= STATS_X-24 && px < PAGE_W-MARGIN) return SETTINGS_STATS;
     }
+    if (py >= TAB_Y - TAB_H/2 && py < TAB_Y + TAB_H/2 &&
+        px >= MARGIN && px < MARGIN + 2*TAB_W + TAB_GAP) {
+        double tab_x = px - MARGIN;
+        if (tab_x < TAB_W) return SETTINGS_TAB_CARPLAY;
+        if (tab_x >= TAB_W + TAB_GAP) return SETTINGS_TAB_VEHICLE;
+        return SETTINGS_NONE;
+    }
     if (py < HEADER_H || px < MARGIN || px >= PAGE_W - MARGIN) return SETTINGS_NONE;
     py += s->scroll_y / scale;
-    if (!searching(s)) {
-        double y_in_group = py - advanced_top(s);
-        if (y_in_group >= 0 && y_in_group < advanced_height(s))
-            return advanced_action(s, px, y_in_group);
-    }
+    if (s->tab != 0) return vehicle_action(s, py);
+    py -= CONTENT_SHIFT;
     if (py >= FIRST_Y - ROW_H/2 && py < FIRST_Y + ROW_H/2) return SETTINGS_BLUETOOTH;
     if (py >= FIRST_Y + ROW_H/2 && py < FIRST_Y + 3*ROW_H/2) return SETTINGS_HOTSPOT;
     if (py >= DEVICES_Y - 40 && py < DEVICES_Y + 40) {
@@ -525,6 +563,8 @@ SettingsAction settings_hit(const AllPlaySettings *s, int w, int h, long x, long
                 return can_forget(d) ? SETTINGS_FORGET + row : SETTINGS_DISABLED;
         }
     }
+    SettingsAction win = window_action(s, px, py);
+    if (win != SETTINGS_NONE) return win;
     return SETTINGS_NONE;
 }
 
@@ -594,6 +634,20 @@ void settings_activate(AllPlaySettings *s, SettingsAction action) {
             s->open = false;
         }
         break;
+    case SETTINGS_TAB_CARPLAY:
+    case SETTINGS_TAB_VEHICLE:
+        if (!s->open || s->confirm_id[0]) break;
+        if (searching(s)) end_search(s, true);
+        settings_clear_hotspot_info(s);
+        s->notice = NULL;
+        s->page = 0;
+        s->scroll_y = 0;
+        s->tab = action == SETTINGS_TAB_VEHICLE ? 1 : 0;
+        break;
+    case SETTINGS_SPEED_HUD:
+        if (s->tab != 1 || !s->open || searching(s) || s->confirm_id[0]) break;
+        s->speed_hud = !s->speed_hud;
+        break;
     case SETTINGS_STATS: s->show_stats = !s->show_stats; break;
     case SETTINGS_BLUETOOTH:
         end_search(s, true);
@@ -607,7 +661,7 @@ void settings_activate(AllPlaySettings *s, SettingsAction action) {
     case SETTINGS_AUTO_RESTORE:
     case SETTINGS_DELAY_DECREASE:
     case SETTINGS_DELAY_INCREASE:
-        if (!s->native || !s->open || searching(s) || s->confirm_id[0]) break;
+        if (s->tab != 0 || !s->native || !s->open || searching(s) || s->confirm_id[0]) break;
         if (action == SETTINGS_FIXED_SIZE) s->fixed_size = !s->fixed_size;
         if (action == SETTINGS_AUTO_RESTORE) s->auto_restore = !s->auto_restore;
         if (action == SETTINGS_DELAY_DECREASE && s->restore_seconds > ALLPLAY_RESTORE_MIN_SECONDS)
@@ -1078,7 +1132,7 @@ static void draw_fixed_size(cairo_t *c, const AllPlaySettings *s, int y) {
     cairo_fill(c);
     cairo_restore(c);
     label(c, "固定窗口大小", 188, y - 13, 30, true, INK);
-    label(c, "关闭自适应缩放窗口缩放，保持手动选择", 188, y + 18, 21, false, SECONDARY);
+    label(c, "关闭窗口自适应缩放，保持手动选择", 188, y + 18, 21, false, SECONDARY);
     draw_switch(c, y, s->fixed_size);
 }
 
@@ -1127,29 +1181,59 @@ static void draw_restore_delay(cairo_t *c, const AllPlaySettings *s, int y) {
     carplay_label(c, seconds, DELAY_X, y, 28, true);
 }
 
-static void advanced_settings(cairo_t *c, const AllPlaySettings *s) {
-    int top = advanced_top(s), height = advanced_height(s);
-    label(c, "高级功能", MARGIN, top - ADVANCED_HEADER_H/2, 26, true, SECTION);
+static void draw_speed_hud(cairo_t *c, const AllPlaySettings *s, int y) {
+    begin_advanced_icon(c, y);
+    cairo_arc(c, 0, 0, 17, .75*tau, .25*tau);
+    cairo_stroke(c);
+    cairo_move_to(c, 0, 0);
+    cairo_line_to(c, 11, -7);
+    cairo_stroke(c);
+    cairo_restore(c);
+    label(c, "车速显示", 188, y - 13, 30, true, INK);
+    label(c, "在 CarPlay 画面左侧显示实时车速", 188, y + 18, 21, false, SECONDARY);
+    draw_switch(c, y, s->speed_hud);
+}
+
+static void draw_tabs(cairo_t *c, const AllPlaySettings *s) {
+    for (int i = 0; i < 2; ++i) {
+        bool active = s->tab == i;
+        int cx = MARGIN + TAB_W/2 + i * (TAB_W + TAB_GAP);
+        color(c, active ? INK : SURFACE);
+        carplay_rounded(c, cx, TAB_Y, TAB_W, TAB_H, TAB_H/2);
+        cairo_fill(c);
+        color(c, active ? SURFACE : SECONDARY);
+        carplay_label(c, i ? "车机设置" : "CarPlay 设置", cx, TAB_Y, 25, true);
+    }
+}
+
+static void vehicle_settings(cairo_t *c, const AllPlaySettings *s) {
+    const VehicleLayout l = vehicle_layout(s);
+    label(c, "功能开关", MARGIN, l.top - ADVANCED_HEADER_H/2, 26, true, SECTION);
     color(c, SURFACE);
-    carplay_rounded(c, PAGE_W/2, top + height/2, PAGE_W - 2*MARGIN, height, 28);
+    carplay_rounded(c, PAGE_W/2, l.top + l.height/2, PAGE_W - 2*MARGIN, l.height, 28);
     cairo_fill(c);
-    draw_va_block(c, s, top + ADVANCED_ROW_H/2);
-    top += ADVANCED_ROW_H;
-    divider(c, top);
-    draw_sim_share(c, s, top + ADVANCED_ROW_H/2);
-    if (!s->native) return;
-    top += ADVANCED_ROW_H + hotspot_info_height(s);
-    divider(c, top);
+    draw_speed_hud(c, s, l.speed_y);
+    divider(c, l.top + ADVANCED_ROW_H);
+    draw_va_block(c, s, l.va_y);
+    divider(c, l.top + 2*ADVANCED_ROW_H);
+    draw_sim_share(c, s, l.sim_y);
+    int y = l.top + 3*ADVANCED_ROW_H + hotspot_info_height(s);
+    divider(c, y);
+    draw_geofence(c, s, l.geofence_y);
+}
+
+static void window_settings(cairo_t *c, const AllPlaySettings *s) {
+    if (!s->native || searching(s)) return;
+    int top = window_top(s), h = WINDOW_ROWS * ADVANCED_ROW_H;
+    label(c, "窗口布局", MARGIN, top - GROUP_GAP/2, 26, true, SECTION);
+    color(c, SURFACE);
+    carplay_rounded(c, PAGE_W/2, top + h/2, PAGE_W - 2*MARGIN, h, 28);
+    cairo_fill(c);
     draw_fixed_size(c, s, top + ADVANCED_ROW_H/2);
-    top += ADVANCED_ROW_H;
-    divider(c, top);
-    draw_auto_restore(c, s, top + ADVANCED_ROW_H/2);
-    top += ADVANCED_ROW_H;
-    divider(c, top);
-    draw_restore_delay(c, s, top + ADVANCED_ROW_H/2);
-    top += ADVANCED_ROW_H;
-    divider(c, top);
-    draw_geofence(c, s, top + ADVANCED_ROW_H/2);
+    divider(c, top + ADVANCED_ROW_H);
+    draw_auto_restore(c, s, top + 3*ADVANCED_ROW_H/2);
+    divider(c, top + 2*ADVANCED_ROW_H);
+    draw_restore_delay(c, s, top + 5*ADVANCED_ROW_H/2);
 }
 
 static void devices(cairo_t *c, const AllPlaySettings *s) {
@@ -1253,24 +1337,30 @@ void settings_draw(cairo_t *c, const AllPlaySettings *s, int w, int h) {
         label(c, "调试信息", STATS_X, BACK_Y, 26, true, SECTION);
         draw_switch(c, BACK_Y, s->show_stats);
     }
-    // Keep navigation and confirmation fixed while the list moves beneath.
-    double body = (h / scale + PAGE_H) / 2 - HEADER_H;
+    draw_tabs(c, s);
+    // Keep navigation, tabs and confirmation fixed while the list moves beneath.
+    double body = (h / scale + PAGE_H) / 2 - CONTENT_TOP;
     cairo_save(c);
-    cairo_rectangle(c, 0, HEADER_H, PAGE_W, body);
+    cairo_rectangle(c, 0, CONTENT_TOP, PAGE_W, body);
     cairo_clip(c);
     cairo_translate(c, 0, -s->scroll_y / scale);
-    label(c, "无线连接", MARGIN, 143, 26, true, SECTION);
-    if (s->mfi_missing)
-        label(c, "缺少 MFi 认证，请将 identity.pk8 和 certificate.p7b 放入 identity/ 目录",
-              204, 143, 22, false, FAILED);
-    color(c, SURFACE);
-    carplay_rounded(c, PAGE_W/2, FIRST_Y + ROW_H/2, PAGE_W - 2*MARGIN, 2*ROW_H, 28);
-    cairo_fill(c);
-    divider(c, FIRST_Y + ROW_H/2);
-    wireless_row(c, true, s);
-    wireless_row(c, false, s);
-    devices(c, s);
-    if (!searching(s)) advanced_settings(c, s);
+    if (s->tab == 0) {
+        cairo_translate(c, 0, CONTENT_SHIFT);
+        label(c, "无线连接", MARGIN, 143, 26, true, SECTION);
+        if (s->mfi_missing)
+            label(c, "缺少 MFi 认证，请将 identity.pk8 和 certificate.p7b 放入 identity/ 目录",
+                  204, 143, 22, false, FAILED);
+        color(c, SURFACE);
+        carplay_rounded(c, PAGE_W/2, FIRST_Y + ROW_H/2, PAGE_W - 2*MARGIN, 2*ROW_H, 28);
+        cairo_fill(c);
+        divider(c, FIRST_Y + ROW_H/2);
+        wireless_row(c, true, s);
+        wireless_row(c, false, s);
+        devices(c, s);
+        window_settings(c, s);
+    } else if (!searching(s)) {
+        vehicle_settings(c, s);
+    }
     cairo_restore(c);
     int limit = scroll_limit(s, w, h);
     if (limit) {

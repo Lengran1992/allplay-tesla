@@ -52,3 +52,9 @@ static inline bool allplay_read_geofence(Display *d, Atom atom) {
     unsigned long enabled = 0;
     return allplay_read_cardinals(d, atom, &enabled, 1) && enabled == 1;
 }
+
+// The speed HUD defaults to on so an unset property keeps the original look.
+static inline bool allplay_read_speed_hud(Display *d, Atom atom) {
+    unsigned long enabled = 1;
+    return !allplay_read_cardinals(d, atom, &enabled, 1) || enabled != 0;
+}
